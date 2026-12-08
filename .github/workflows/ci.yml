@@ -19,7 +19,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          # Gelijk houden met de Python-versie in de Dockerfile.
+          python-version: "3.15"
       - run: pip install -r requirements-dev.txt
       - run: pytest -v
 

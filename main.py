@@ -10,7 +10,7 @@ import requests
 from config import Config, ConfigError, load_config
 from geocoding import geocode, haversine_km
 from mqtt_client import MqttPublisher
-from rss_feed import FeedError, fetch_alerts
+from rss_feed import MAX_FEED_ENTRIES, FeedError, fetch_alerts
 from state import AlertState
 
 logging.basicConfig(
@@ -190,7 +190,7 @@ def main() -> int:
         try:
             alerts = fetch_alerts(
                 cfg.feed_url,
-                cfg.history_size,
+                MAX_FEED_ENTRIES,
                 cfg.geocoder_user_agent,
                 cfg.location_name,
             )

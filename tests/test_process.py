@@ -218,3 +218,17 @@ def test_geocoding_skipped_without_recognized_location(alerts):
 
     geocode.assert_not_called()
     assert enriched.lat is None and enriched.afstand_km is None
+
+
+def test_burst_larger_than_history_is_fully_published():
+    from tests.test_feed_and_models import _feed_with
+    from rss_feed import MAX_FEED_ENTRIES
+
+    alerts = parse_feed(_feed_with(12), limit=MAX_FEED_ENTRIES, location_name="Katwijk")
+    state = AlertState(max_seen_ids=100, history_size=5)
+    mqtt = FakeMqtt()
+
+    app_main.process_alerts(alerts, state, mqtt, make_config())
+
+    assert len([p for p in mqtt.published if p[0] == "melding"]) == 12
+    assert len(state.history) == 5
