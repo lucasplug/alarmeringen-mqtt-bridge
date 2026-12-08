@@ -102,3 +102,39 @@ def test_location_extraction_uses_configured_location():
         )
         == "Duinweg"
     )
+
+
+def test_minor_feed_error_still_returns_alerts(feed_bytes):
+    # Eén onbekende entity maakt de feed formeel ongeldig (bozo), maar de
+    # items zijn leesbaar en mogen niet allemaal verloren gaan.
+    broken = feed_bytes.replace(b"Zeeweg in Katwijk katwzh", b"Zeeweg&nbsp;in Katwijk katwzh")
+    alerts = parse_feed(broken, limit=5, location_name="Katwijk")
+    assert len(alerts) == 3
+
+
+def test_wrongly_encoded_feed_still_returns_alerts():
+    latin1 = (
+        '<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel>'
+        "<title>x</title><item><title>A1 Caféstraat Katwijk</title>"
+        "<guid>1</guid></item></channel></rss>"
+    ).encode("latin-1")
+    alerts = parse_feed(latin1, limit=5, location_name="Katwijk")
+    assert len(alerts) == 1
+
+
+def _feed_with(n: int) -> bytes:
+    items = "".join(
+        f"<item><title>P 1 BDH-01 inzet {i} Zeeweg Katwijk</title>"
+        f"<guid>{i}</guid><pubDate>Fri, 10 Jul 2026 10:{i:02d}:00 +0000</pubDate></item>"
+        for i in range(n)
+    )
+    return f'<?xml version="1.0"?><rss version="2.0"><channel><title>x</title>{items}</channel></rss>'.encode()
+
+
+def test_main_loop_reads_more_entries_than_history_size():
+    # Bij een grote inzet komen er binnen één poll meer berichten binnen dan
+    # HISTORY_SIZE (5); die moeten allemaal verwerkt worden.
+    from rss_feed import MAX_FEED_ENTRIES
+
+    alerts = parse_feed(_feed_with(12), limit=MAX_FEED_ENTRIES, location_name="Katwijk")
+    assert len(alerts) == 12

@@ -125,6 +125,10 @@ Beide compose-varianten mounten een named volume op `/app/data`, zodat `state.js
   geen opgestapelde dubbele berichten binnen.
 - Wordt er geen straat of weg herkend, dan blijven `lat`/`lon`/`afstand_km`
   leeg in plaats van de afstand tot het centrum van de plaats te tonen.
+- De hele feed wordt per poll gelezen (niet alleen de laatste `HISTORY_SIZE`
+  items), zodat bij een grote inzet met veel pagerberichten tegelijk niets
+  wegvalt. Een feed met een kleine fout (bv. één verkeerd gecodeerde letter)
+  wordt nog steeds verwerkt zolang de items leesbaar zijn.
 - De RSS-feed wordt opgehaald met expliciete timeouts en statuscontrole, zodat
   een hangende verbinding de poll-loop niet blokkeert.
 - De container heeft een **healthcheck** op basis van een heartbeat die de
