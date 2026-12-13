@@ -7,10 +7,12 @@ import time
 
 import requests
 
-from config import Config, ConfigError, load_config
+from config import Config, ConfigError, Source, load_config
 from geocoding import geocode, haversine_km
+from ha_discovery import discovery_messages
+from inzet import build_inzet, matches_filter, merge_inzet, public_inzet
 from mqtt_client import MqttPublisher
-from rss_feed import MAX_FEED_ENTRIES, FeedError, fetch_alerts
+from rss_feed import MAX_FEED_ENTRIES, FeedCache, FeedError, fetch_alerts
 from state import AlertState
 
 logging.basicConfig(
@@ -102,10 +104,26 @@ def process_alerts(
         # publicaties gelukt zijn.
         candidate_history = ([payload] + state.history)[: cfg.history_size]
 
+        inzet, inzet_update = (None, False)
+        if cfg.inzet_window:
+            inzet, inzet_update = build_inzet(state.inzetten, payload, now, cfg.inzet_window)
+
+        # Volgorde: eerst de retained topics, dan de notificatie-topics. Alles
+        # moet bevestigd zijn voordat de melding als gezien geldt.
         published = (
             mqtt.publish_json("laatste", payload, retain=True)
             and mqtt.publish_json("historie", candidate_history, retain=True)
             and (not announce or mqtt.publish_json("melding", payload, retain=False))
+            and (
+                not announce
+                or not matches_filter(payload, cfg.notify_max_km, cfg.notify_priorities)
+                or mqtt.publish_json("melding/gefilterd", payload, retain=False)
+            )
+            and (
+                not announce
+                or inzet is None
+                or mqtt.publish_json("inzet", public_inzet(inzet), retain=False)
+            )
         )
 
         if not published:
@@ -117,6 +135,10 @@ def process_alerts(
             break
 
         state.history = candidate_history
+        if inzet is not None:
+            state.inzetten = merge_inzet(state.inzetten, inzet, now, cfg.inzet_window)
+            if inzet_update:
+                logging.info("Bericht toegevoegd aan lopende inzet op %s", inzet["locatie"])
         state.remember(alert.id)
         state.remember_title(alert.titel, now)
         state_changed = True
@@ -144,6 +166,75 @@ def touch_heartbeat(path: str) -> None:
         logging.debug("Kon heartbeat niet schrijven: %s", exc)
 
 
+class SourceRunner:
+    """Feed, state en topics van één plaats."""
+
+    def __init__(self, source: Source, cfg: Config, mqtt: MqttPublisher):
+        self.source = source
+        self.publisher = mqtt.scoped(source.topic_base)
+        self.cache = FeedCache()
+        self.state = AlertState(
+            max_seen_ids=cfg.max_seen_ids,
+            history_size=cfg.history_size,
+            repeat_window=cfg.repeat_window,
+        )
+        # Zonder state (eerste start, volume kwijt) staat de feed vol
+        # meldingen die al uren oud kunnen zijn; die niet als nieuwe melding
+        # versturen.
+        self.first_run = not self.state.load(source.state_file)
+        if self.first_run:
+            logging.info(
+                "Eerste start voor %s: huidige feed wordt overgenomen zonder notificaties",
+                source.name,
+            )
+
+    def poll(self, cfg: Config) -> None:
+        try:
+            alerts = fetch_alerts(
+                self.source.feed_url,
+                MAX_FEED_ENTRIES,
+                cfg.geocoder_user_agent,
+                self.source.name,
+                cache=self.cache,
+            )
+        except requests.RequestException as exc:
+            logging.warning("Feed %s niet bereikbaar: %s", self.source.name, exc)
+            return
+        except FeedError as exc:
+            logging.warning("Feed %s niet te parsen: %s", self.source.name, exc)
+            return
+
+        if alerts is None:
+            logging.debug("Feed %s ongewijzigd (304)", self.source.name)
+            return
+
+        try:
+            if process_alerts(
+                alerts, self.state, self.publisher, cfg, announce=not self.first_run
+            ):
+                self.state.save(self.source.state_file)
+        except Exception:
+            logging.exception("Fout bij verwerken/publiceren voor %s", self.source.name)
+            return
+
+        # Pas klaar als alles uit de feed verwerkt is (een MQTT-storing kan
+        # een ronde onderbreken); pas dan mag een volgende poll een 304
+        # krijgen voor deze feed.
+        if all(self.state.is_seen(a.id) for a in alerts):
+            self.cache.commit()
+            self.first_run = False
+
+    def save(self) -> None:
+        self.state.save(self.source.state_file)
+
+
+def publish_discovery(mqtt: MqttPublisher, cfg: Config) -> None:
+    for source in cfg.all_sources():
+        for topic, config in discovery_messages(source, cfg.ha_discovery_prefix, cfg.status_topic):
+            mqtt.publish_nowait(topic, config, retain=True)
+    logging.info("Home Assistant Discovery gepubliceerd")
+
+
 def main() -> int:
     try:
         cfg = load_config()
@@ -151,21 +242,10 @@ def main() -> int:
         logging.error("Ongeldige configuratie: %s", exc)
         return 1
 
-    logging.info("P2000-monitor gestart voor %s", cfg.location_name)
-    logging.info("Feed: %s", cfg.feed_url)
-    logging.info("MQTT broker: %s:%s", cfg.mqtt_host, cfg.mqtt_port)
-    logging.info("MQTT topic base: %s", cfg.mqtt_topic_base)
-
-    state = AlertState(
-        max_seen_ids=cfg.max_seen_ids,
-        history_size=cfg.history_size,
-        repeat_window=cfg.repeat_window,
-    )
-    # Zonder state (eerste start, volume kwijt) staat de feed vol meldingen
-    # die al uren oud kunnen zijn; die niet als nieuwe melding versturen.
-    first_run = not state.load(cfg.state_file)
-    if first_run:
-        logging.info("Eerste start: huidige feed wordt overgenomen zonder notificaties")
+    sources = cfg.all_sources()
+    for source in sources:
+        logging.info("P2000-monitor voor %s: %s -> %s", source.name, source.feed_url, source.topic_base)
+    logging.info("MQTT broker: %s:%s (status: %s)", cfg.mqtt_host, cfg.mqtt_port, cfg.status_topic)
 
     mqtt = MqttPublisher(
         host=cfg.mqtt_host,
@@ -173,7 +253,10 @@ def main() -> int:
         user=cfg.mqtt_user,
         password=cfg.mqtt_password,
         topic_base=cfg.mqtt_topic_base,
+        status_topic=cfg.status_topic,
+        on_connected=(lambda m: publish_discovery(m, cfg)) if cfg.ha_discovery else None,
     )
+    runners = [SourceRunner(source, cfg, mqtt) for source in sources]
 
     # Graceful shutdown: bij SIGTERM/SIGINT (Portainer-update, herstart)
     # de lopende iteratie afmaken, state wegschrijven en MQTT netjes sluiten.
@@ -187,32 +270,14 @@ def main() -> int:
     signal.signal(signal.SIGINT, _handle_signal)
 
     while not stop.is_set():
-        try:
-            alerts = fetch_alerts(
-                cfg.feed_url,
-                MAX_FEED_ENTRIES,
-                cfg.geocoder_user_agent,
-                cfg.location_name,
-            )
-        except requests.RequestException as exc:
-            logging.warning("Feed niet bereikbaar: %s", exc)
-        except FeedError as exc:
-            logging.warning("Feed niet te parsen: %s", exc)
-        else:
-            try:
-                if process_alerts(alerts, state, mqtt, cfg, announce=not first_run):
-                    state.save(cfg.state_file)
-                # Pas klaar met overnemen als alles uit de feed verwerkt is
-                # (een MQTT-storing kan de eerste ronde onderbreken).
-                if first_run and all(state.is_seen(a.id) for a in alerts):
-                    first_run = False
-            except Exception:
-                logging.exception("Fout bij verwerken/publiceren")
+        for runner in runners:
+            runner.poll(cfg)
 
         touch_heartbeat(cfg.heartbeat_file)
         stop.wait(cfg.interval)
 
-    state.save(cfg.state_file)
+    for runner in runners:
+        runner.save()
     mqtt.close()
     logging.info("Gestopt")
     return 0

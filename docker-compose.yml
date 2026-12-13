@@ -25,6 +25,12 @@ services:
       INTERVAL: "60"
       HISTORY_SIZE: "5"
       REPEAT_WINDOW_MINUTES: "30"
+      # Extra topic p2000/melding/gefilterd, bv. NOTIFY_MAX_KM "2" en/of
+      # NOTIFY_PRIORITIES "P1,A1". Leeg = uit.
+      NOTIFY_MAX_KM: ""
+      NOTIFY_PRIORITIES: ""
+      INZET_WINDOW_MINUTES: "15"
+      HA_DISCOVERY: "true"
       GEOCODING_ENABLED: "true"
       HOME_LAT: ""
       HOME_LON: ""

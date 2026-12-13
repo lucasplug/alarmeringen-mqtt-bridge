@@ -13,6 +13,12 @@ Een lichte Docker-container die de RSS-feed van **alarmeringen.nl** uitleest en 
 - 🔄 Polling-interval instelbaar
 - 🐳 Docker Compose ondersteuning
 - 🔐 MQTT authenticatie
+- 🧩 Home Assistant MQTT Discovery: sensoren verschijnen vanzelf
+- 🎯 Filter-topic voor meldingen dichtbij en/of met een bepaalde prioriteit
+- 🚨 Groepering van pagerberichten per inzet (één notificatie per incident)
+- 🟢 Online/offline-status via MQTT Last Will
+- 🗺️ Meerdere plaatsen in één container
+- 📉 Conditional GET (ETag/Last-Modified): minder verkeer naar alarmeringen.nl
 
 ---
 
@@ -23,6 +29,13 @@ Een lichte Docker-container die de RSS-feed van **alarmeringen.nl** uitleest en 
 | `p2000/laatste` | ✅ | Laatste melding |
 | `p2000/historie` | ✅ | Laatste 5 meldingen |
 | `p2000/melding` | ❌ | Alleen nieuwe meldingen |
+| `p2000/melding/gefilterd` | ❌ | Nieuwe meldingen die door het filter komen (`NOTIFY_MAX_KM` / `NOTIFY_PRIORITIES`) |
+| `p2000/inzet` | ❌ | Inzet: alle berichten op dezelfde locatie binnen `INZET_WINDOW_MINUTES`; `"update": true` als er een bericht bij een lopende inzet komt |
+| `p2000/status` | ✅ | `online` / `offline` (Last Will: ook bij een crash) |
+| `homeassistant/sensor/.../config` | ✅ | Home Assistant Discovery |
+
+Bij meerdere plaatsen (`FEEDS`) krijgt iedere plaats zijn eigen topics, bv.
+`p2000/noordwijk/laatste`. Het status-topic is gedeeld.
 
 ---
 
@@ -48,6 +61,13 @@ Een lichte Docker-container die de RSS-feed van **alarmeringen.nl** uitleest en 
 | `STATE_FILE` | Pad naar het state-bestand (seen_ids/historie) | `/app/data/state.json` |
 | `MAX_SEEN_IDS` | Max. aantal onthouden alert-ID's | `1000` |
 | `HEARTBEAT_FILE` | Pad naar het heartbeat-bestand voor de healthcheck | `/app/data/heartbeat` |
+| `NOTIFY_MAX_KM` | Alleen meldingen binnen deze afstand (km) op `melding/gefilterd`; vereist geocoding + `HOME_LAT`/`HOME_LON` | *(leeg = geen afstandsfilter)* |
+| `NOTIFY_PRIORITIES` | Alleen deze prioriteiten op `melding/gefilterd`, bv. `P1,A1` | *(leeg = geen prioriteitsfilter)* |
+| `INZET_WINDOW_MINUTES` | Berichten op dezelfde locatie binnen dit aantal minuten vormen één inzet (`0` = uit) | `15` |
+| `HA_DISCOVERY` | Home Assistant MQTT Discovery aan/uit | `true` |
+| `HA_DISCOVERY_PREFIX` | Discovery-prefix van Home Assistant | `homeassistant` |
+| `MQTT_STATUS_TOPIC` | Topic voor `online`/`offline` | `<MQTT_TOPIC_BASE>/status` |
+| `FEEDS` | Meerdere plaatsen: `Naam\|feed-url[\|topic]`, gescheiden door `;`. Vervangt `FEED_URL`/`LOCATION_NAME` | *(leeg)* |
 | `LOG_LEVEL` | Logniveau (`DEBUG`, `INFO`, `WARNING`, ...) | `INFO` |
 
 Ongeldige verplichte waarden (bv. een MQTT-poort buiten 1–65535) stoppen de container met een duidelijke foutmelding; herstelbare waarden worden geclampt met een warning in de log.
@@ -156,7 +176,29 @@ geocodecache en configuratievalidatie.
 
 ## Home Assistant
 
-Voeg de MQTT-integratie toe en configureer deze met dezelfde broker.
+Voeg de MQTT-integratie toe en configureer deze met dezelfde broker. Met
+`HA_DISCOVERY=true` (standaard) verschijnt per plaats een apparaat
+**P2000 <plaats>** met sensoren voor de laatste melding, dienst, prioriteit,
+locatie, afstand en tijd. Ze worden *niet beschikbaar* als de bridge offline is.
+
+Voorbeeld: één notificatie per inzet, alleen voor P1/A1 dichtbij. Gebruik
+daarvoor `p2000/inzet` (niet bij updates) of `p2000/melding/gefilterd`:
+
+```yaml
+automation:
+  - alias: "P2000 inzet dichtbij"
+    trigger:
+      - platform: mqtt
+        topic: p2000/inzet
+    condition:
+      - "{{ not trigger.payload_json.update }}"
+      - "{{ trigger.payload_json.afstand_km is not none and trigger.payload_json.afstand_km < 2 }}"
+    action:
+      - service: notify.mobile_app_telefoon
+        data:
+          title: "{{ trigger.payload_json.prioriteit }} {{ trigger.payload_json.locatie }}"
+          message: "{{ trigger.payload_json.meldingen | join(', ') }}"
+```
 
 Voorbeeldtopics:
 
