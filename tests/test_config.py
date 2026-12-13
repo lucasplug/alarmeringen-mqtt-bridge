@@ -19,6 +19,14 @@ def clean_env(monkeypatch):
         "COUNTRY_NAME",
         "FEED_URL",
         "REPEAT_WINDOW_MINUTES",
+        "FEEDS",
+        "NOTIFY_MAX_KM",
+        "NOTIFY_PRIORITIES",
+        "INZET_WINDOW_MINUTES",
+        "HA_DISCOVERY",
+        "MQTT_STATUS_TOPIC",
+        "MQTT_TOPIC_BASE",
+        "STATE_FILE",
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("LOCATION_NAME", "Katwijk")
@@ -119,4 +127,58 @@ def test_repeat_window_zero_disables(monkeypatch):
 def test_negative_repeat_window_rejected(monkeypatch):
     monkeypatch.setenv("REPEAT_WINDOW_MINUTES", "-5")
     with pytest.raises(ConfigError, match="REPEAT_WINDOW_MINUTES"):
+        load_config()
+
+
+def test_new_feature_defaults():
+    cfg = load_config()
+    assert cfg.filter_enabled is False
+    assert cfg.inzet_window == 15 * 60
+    assert cfg.ha_discovery is True
+    assert cfg.status_topic == "p2000/status"
+    [source] = cfg.all_sources()
+    assert (source.name, source.topic_base) == ("Katwijk", "p2000")
+
+
+def test_notify_filter_parsing(monkeypatch):
+    monkeypatch.setenv("NOTIFY_MAX_KM", "2,5")
+    monkeypatch.setenv("NOTIFY_PRIORITIES", "p1, a1")
+    cfg = load_config()
+    assert cfg.notify_max_km == 2.5
+    assert cfg.notify_priorities == ("P1", "A1")
+    assert cfg.filter_enabled
+
+
+def test_invalid_notify_max_km(monkeypatch):
+    monkeypatch.setenv("NOTIFY_MAX_KM", "-1")
+    with pytest.raises(ConfigError, match="NOTIFY_MAX_KM"):
+        load_config()
+
+
+def test_feeds_with_multiple_places(monkeypatch):
+    monkeypatch.delenv("FEED_URL")
+    monkeypatch.delenv("LOCATION_NAME")
+    monkeypatch.setenv("STATE_FILE", "/app/data/state.json")
+    monkeypatch.setenv(
+        "FEEDS",
+        "Katwijk|https://alarmeringen.nl/feeds/city/katwijk.rss|p2000;"
+        "Noordwijk|https://alarmeringen.nl/feeds/city/noordwijk.rss",
+    )
+    cfg = load_config()
+    katwijk, noordwijk = cfg.all_sources()
+    assert (katwijk.topic_base, katwijk.state_file) == ("p2000", "/app/data/state.json")
+    assert noordwijk.topic_base == "p2000/noordwijk"
+    assert noordwijk.state_file == "/app/data/state-noordwijk.json"
+    assert cfg.location_name == "Katwijk"
+
+
+def test_feeds_invalid_item(monkeypatch):
+    monkeypatch.setenv("FEEDS", "alleen-een-naam")
+    with pytest.raises(ConfigError, match="FEEDS"):
+        load_config()
+
+
+def test_feeds_duplicate_topic(monkeypatch):
+    monkeypatch.setenv("FEEDS", "A|https://a|p2000;B|https://b|p2000")
+    with pytest.raises(ConfigError, match="eigen topic"):
         load_config()

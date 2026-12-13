@@ -232,3 +232,56 @@ def test_burst_larger_than_history_is_fully_published():
 
     assert len([p for p in mqtt.published if p[0] == "melding"]) == 12
     assert len(state.history) == 5
+
+
+def test_filtered_topic_only_for_matching_alerts(alerts):
+    # Fixture: P1 woningbrand, A1 ambulance, politie zonder prioriteit.
+    state = AlertState(max_seen_ids=100, history_size=5)
+    mqtt = FakeMqtt()
+    cfg = make_config(notify_priorities=("P1", "A1"))
+
+    app_main.process_alerts(alerts, state, mqtt, cfg)
+
+    filtered = [p[1]["prioriteit"] for p in mqtt.published if p[0] == "melding/gefilterd"]
+    assert sorted(filtered) == ["A1", "P1"]
+    assert all(p[2] is False for p in mqtt.published if p[0] == "melding/gefilterd")
+
+
+def test_no_filtered_or_inzet_topic_on_first_run(alerts):
+    state = AlertState(max_seen_ids=100, history_size=5)
+    mqtt = FakeMqtt()
+    cfg = make_config(notify_priorities=("P1",), inzet_window=900)
+
+    app_main.process_alerts(alerts, state, mqtt, cfg, announce=False)
+
+    assert {p[0] for p in mqtt.published} == {"laatste", "historie"}
+
+
+def test_inzet_published_and_grouped(alerts):
+    from models import Alert
+
+    state = AlertState(max_seen_ids=100, history_size=5)
+    mqtt = FakeMqtt()
+    cfg = make_config(inzet_window=900)
+    brand = alerts[0]  # P1 Woningbrand Prins Hendrikkade
+    ambu = Alert.from_entry(
+        {"title": "A1 Prins Hendrikkade Katwijk", "summary": "Ambulance naar Prins Hendrikkade in Katwijk",
+         "published": "Fri, 10 Jul 2026 10:41:00 +0000"},
+        "Katwijk",
+    )
+
+    app_main.process_alerts([ambu, brand], state, mqtt, cfg, now=1000.0)
+
+    inzetten = [p[1] for p in mqtt.published if p[0] == "inzet"]
+    assert [i["update"] for i in inzetten] == [False, True]
+    assert inzetten[1]["aantal"] == 2
+    assert set(inzetten[1]["diensten"]) == {"brandweer", "ambulance"}
+    assert len(state.inzetten) == 1
+
+
+def test_inzet_failure_retries_whole_alert(alerts):
+    state = AlertState(max_seen_ids=100, history_size=5)
+    cfg = make_config(inzet_window=900)
+
+    assert app_main.process_alerts(alerts, state, FakeMqtt(fail_topics={"inzet"}), cfg) is False
+    assert not state.seen_ids and state.inzetten == []

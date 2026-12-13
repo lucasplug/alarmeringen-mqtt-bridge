@@ -37,16 +37,55 @@ def parse_feed(content, limit, location_name):
     return [Alert.from_entry(entry, location_name) for entry in feed.entries[:limit]]
 
 
-def fetch_alerts(feed_url, limit, user_agent, location_name):
+class FeedCache:
+    """ETag/Last-Modified van de laatst volledig verwerkte feed.
+
+    Met deze validators vraagt de bridge alarmeringen.nl om alleen een nieuwe
+    feed te sturen als die veranderd is (HTTP 304 anders). De validators van
+    een nieuw antwoord worden pas gebruikt na commit(): als de meldingen nog
+    niet allemaal verwerkt zijn (bv. MQTT onbereikbaar), moet de volgende
+    poll de feed opnieuw krijgen en niet een 304."""
+
+    def __init__(self):
+        self.etag = None
+        self.last_modified = None
+        self._pending = None
+
+    def headers(self) -> dict:
+        headers = {}
+        if self.etag:
+            headers["If-None-Match"] = self.etag
+        if self.last_modified:
+            headers["If-Modified-Since"] = self.last_modified
+        return headers
+
+    def stage(self, response) -> None:
+        self._pending = (response.headers.get("ETag"), response.headers.get("Last-Modified"))
+
+    def commit(self) -> None:
+        if self._pending is not None:
+            self.etag, self.last_modified = self._pending
+            self._pending = None
+
+
+def fetch_alerts(feed_url, limit, user_agent, location_name, cache: FeedCache | None = None):
     """Haalt de feed zelf op (met expliciete timeout, User-Agent en
     statuscontrole) en geeft de inhoud aan feedparser. Netwerkfouten komen
     als requests.RequestException naar boven, parsefouten als FeedError,
-    zodat de aanroeper ze gescheiden kan loggen."""
-    response = requests.get(
-        feed_url,
-        timeout=REQUEST_TIMEOUT,
-        headers={"User-Agent": user_agent},
-    )
+    zodat de aanroeper ze gescheiden kan loggen.
+
+    Met een FeedCache wordt een conditional GET gedaan; is de feed niet
+    veranderd, dan is het resultaat None."""
+    headers = {"User-Agent": user_agent}
+    if cache is not None:
+        headers.update(cache.headers())
+
+    response = requests.get(feed_url, timeout=REQUEST_TIMEOUT, headers=headers)
+    if response.status_code == 304:
+        return None
     response.raise_for_status()
 
-    return parse_feed(response.content, limit, location_name)
+    alerts = parse_feed(response.content, limit, location_name)
+    if cache is not None:
+        cache.stage(response)
+    return alerts

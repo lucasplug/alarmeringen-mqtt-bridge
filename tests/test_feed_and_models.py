@@ -138,3 +138,30 @@ def test_main_loop_reads_more_entries_than_history_size():
 
     alerts = parse_feed(_feed_with(12), limit=MAX_FEED_ENTRIES, location_name="Katwijk")
     assert len(alerts) == 12
+
+
+def _response(status, content=b"", headers=None):
+    response = mock.Mock()
+    response.status_code = status
+    response.content = content
+    response.headers = headers or {}
+    return response
+
+
+def test_conditional_get_uses_committed_validators_only(feed_bytes):
+    from rss_feed import FeedCache
+
+    cache = FeedCache()
+    first = _response(200, feed_bytes, {"ETag": '"abc"', "Last-Modified": "Fri, 10 Jul 2026 10:40:00 GMT"})
+    with mock.patch("rss_feed.requests.get", return_value=first) as get:
+        assert len(fetch_alerts("https://x", 5, "ua", "Katwijk", cache=cache)) == 3
+        # Nog niet gecommit (meldingen niet verwerkt): geen conditional headers.
+        fetch_alerts("https://x", 5, "ua", "Katwijk", cache=cache)
+        assert "If-None-Match" not in get.call_args.kwargs["headers"]
+
+    cache.commit()
+    with mock.patch("rss_feed.requests.get", return_value=_response(304)) as get:
+        assert fetch_alerts("https://x", 5, "ua", "Katwijk", cache=cache) is None
+        headers = get.call_args.kwargs["headers"]
+    assert headers["If-None-Match"] == '"abc"'
+    assert headers["If-Modified-Since"] == "Fri, 10 Jul 2026 10:40:00 GMT"

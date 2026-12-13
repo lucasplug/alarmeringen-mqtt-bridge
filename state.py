@@ -21,6 +21,8 @@ class AlertState:
         self.history: list[dict] = []
         # Genormaliseerde titel -> tijdstip (epoch) van de laatste publicatie.
         self.recent_titles: dict[str, float] = {}
+        # Lopende inzetten (zie inzet.py), nieuwste eerst.
+        self.inzetten: list[dict] = []
 
     def is_seen(self, alert_id: str) -> bool:
         return alert_id in self.seen_ids
@@ -85,6 +87,7 @@ class AlertState:
             self.recent_titles = {
                 k: float(t) for k, t in data.get("recent_titles", {}).items()
             }
+            self.inzetten = list(data.get("inzetten", []))
 
             logger.info(
                 "State geladen: %d bekende meldingen, %d in historie",
@@ -112,6 +115,7 @@ class AlertState:
                         "seen_ids": list(self.seen_order),
                         "history": self.history,
                         "recent_titles": self.recent_titles,
+                        "inzetten": self.inzetten,
                     },
                     f,
                     ensure_ascii=False,
